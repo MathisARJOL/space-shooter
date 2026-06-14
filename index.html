@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<!--
+  SPACE INVADERS TRIBUTE - jeu web HTML/CSS/JS
+  premier site jeu - bts sio slam premiere annee
+  
+  CE QUE JAI PRIS SUR DES SITES TIERS ET ASSEMBLE :
+  
+  canvas html5 - developer.mozilla.org/fr/docs/Web/API/Canvas_API
+    sert a dessiner tous les elements du jeu sur une surface 2D
+  
+  requestAnimationFrame - developer.mozilla.org/fr/docs/Web/API/window/requestAnimationFrame
+    sert pour la boucle de jeu environ 60 fois par seconde
+  
+  mousemove event - developer.mozilla.org/fr/docs/Web/API/MouseEvent
+    sert a faire bouger le vaisseau avec la souris
+  
+  collision AABB - developer.mozilla.org/fr/docs/Games/Techniques/2D_collision_detection
+    sert a detecter quand un tir touche un ennemi ou le joueur
+  
+  design ennemis - inspire de Tomohiro Nishikado Space Invaders Taito 1978
+    sert de reference pour le style pixel art simple des monstres
+  
+  boss Toriel et Sans - inspire de Undertale de Toby Fox 2015 tobyfox.net
+    sert de concept pour les boss invincibles avec laser et attaques speciales
+  
+  coeurs Minecraft - Mojang Studios 2011
+    sert a afficher les points de vie du joueur en pixel art
+  
+  github pages - docs.github.com
+    sert a heberger le jeu gratuitement en ligne
+-->
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SPACE INVADERS TRIBUTE</title>
+  <style>
+    /* fond noir style arcade */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; color: #0f0; font-family: "Courier New", monospace; text-align: center; overflow-x: hidden; }
+
+    /* titre principal */
+    h1 { font-size: 2em; color: #ff0; text-shadow: 0 0 10px #ff0, 0 0 20px #f80; padding: 15px; letter-spacing: 4px; }
+
+    /* zone contenant le canvas */
+    #gameArea { display: inline-block; position: relative; }
+
+    /* canvas principal du jeu */
+    canvas { display: block; border: 2px solid #0f0; box-shadow: 0 0 20px #0f0; cursor: none; }
+
+    /* boutons du bas */
+    .btn-zone { padding: 15px; }
+    button { background: #000; color: #0f0; border: 2px solid #0f0; padding: 10px 25px; font-family: "Courier New", monospace; font-size: 1em; cursor: pointer; margin: 5px; text-transform: uppercase; }
+    button:hover { background: #0f0; color: #000; }
+
+    /* zone triche cachee */
+    #cheatZone { color: #f00; font-size: 0.85em; padding: 5px; }
+
+    /* ecran de selection de niveau */
+    #worldMap { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.92); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+    #worldMap h2 { color: #ff0; font-size: 1.5em; margin-bottom: 10px; letter-spacing: 3px; }
+
+    /* grille des niveaux */
+    .lvl-grid { display: grid; grid-template-columns: repeat(5, 70px); gap: 8px; }
+    .lvl-btn { width: 70px; height: 70px; font-size: 0.75em; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 2px solid #0f0; background: #000; color: #0f0; cursor: pointer; font-family: "Courier New", monospace; }
+    .lvl-btn.locked { border-color: #333; color: #333; cursor: not-allowed; }
+    .lvl-btn.boss { border-color: #f0f; color: #f0f; box-shadow: 0 0 8px #f0f; }
+    .lvl-btn.current { border-color: #ff0; color: #ff0; }
+    .lvl-btn span { font-size: 1.4em; }
+  </style>
+</head>
+<body>
+
+  <h1>★ SPACE INVADERS TRIBUTE ★</h1>
+
+  <div id="gameArea">
+    <canvas id="gameCanvas" width="600" height="650"></canvas>
+
+    <!-- carte de selection des niveaux -->
+    <div id="worldMap">
+      <h2>— SÉLECTION DU NIVEAU —</h2>
+      <div class="lvl-grid" id="lvlGrid"></div>
+      <p style="color:#555;font-size:0.8em;margin-top:15px;">Cliquez sur un niveau débloqué pour jouer</p>
+    </div>
+  </div>
+
+  <div class="btn-zone">
+    <button onclick="resetGame()">🔄 Réinitialiser</button>
+    <button onclick="toggleCheat()">🎮 Triche</button>
+    <div id="cheatZone" style="display:none">
+      <p>⚠ MODE TRICHE ACTIVÉ ⚠</p>
+      <button onclick="cheatNextLevel()">⏭ Passer niveau suivant</button>
+    </div>
+  </div>
+
+  <script>
+    // recuperation du canvas et du contexte 2D
+    // source canvas api : developer.mozilla.org
+    const canvas = document.getElementById("gameCanvas");
+    const ctx    = canvas.getContext("2d");
+    const W      = canvas.width;
+    const H      = canvas.height;
+
+
+    // ──────────────────────────────────────────
+    // VARIABLES D ETAT DU JEU
+    // ──────────────────────────────────────────
+    let gameState    = "map";
+    let currentLevel = 1;
+    let unlockedLevel= 1;
+    let score        = 0;
+
+    // joueur
+    let player = { x: W/2-15, y: H-80, w: 30, h: 20, lives: 3, cooldown: 0, invincible: 0 };
+
+    let bullets   = [];  // tirs joueur
+    let enemies   = [];  // ennemis
+    let eBullets  = [];  // tirs ennemis
+    let stars     = [];  // etoiles fond
+    let particles = [];  // explosions
+
+    // suivi souris
+    // source mousemove : developer.mozilla.org/fr/docs/Web/API/MouseEvent
+    let mouseX = W / 2;
+
+    // boss undertale
+    let boss = {
+      active:false, x:W/2, y:80, phase:0, timer:0,
+      surviveTimer:0, laserActive:false, laserX:0, laserY:0, laserW:0, laserH:0,
+      laserTimer:0, laserDir:1, eyeFrame:0, warning:false, warningTimer:0,
+      boneTimer:0, bones:[], introTimer:0
+    };
+
+    // touches clavier (pour les menus uniquement maintenant)
+    const keys = {};
+
+
+    // ──────────────────────────────────────────
+    // CONFIG DES 10 NIVEAUX
+    // ──────────────────────────────────────────
+    const LEVELS = [
+      // 1-3 tres simple
+      { rows:1, cols:4, speed:0.25, shootRate:220, bulletSpeed:1.8, pattern:"grid", boss:false },
+      { rows:1, cols:6, speed:0.3,  shootRate:200, bulletSpeed:2,   pattern:"grid", boss:false },
+      { rows:2, cols:5, speed:0.4,  shootRate:180, bulletSpeed:2.2, pattern:"grid", boss:false },
+      // 4-5 simple + boss
+      { rows:2, cols:6, speed:0.55, shootRate:150, bulletSpeed:2.5, pattern:"grid", boss:false },
+      { rows:0, cols:0, speed:0,    shootRate:999, bulletSpeed:0,   pattern:"none", boss:true, bossName:"TORIEL" },
+      // 6-7 normal
+      { rows:3, cols:6, speed:0.7,  shootRate:120, bulletSpeed:3,   pattern:"grid",    boss:false },
+      { rows:3, cols:7, speed:0.85, shootRate:100, bulletSpeed:3.2, pattern:"diamond", boss:false },
+      // 8-9 difficile
+      { rows:4, cols:7, speed:1.1,  shootRate:75,  bulletSpeed:3.8, pattern:"grid",   boss:false },
+      { rows:4, cols:8, speed:1.35, shootRate:55,  bulletSpeed:4.2, pattern:"zigzag", boss:false },
+      // 10 presque impossible
+      { rows:0, cols:0, speed:0,    shootRate:999, bulletSpeed:0,   pattern:"none", boss:true, bossName:"SANS" },
+    ];
+
+
+    // ──────────────────────────────────────────
+    // ETOILES DE FOND
+    // ──────────────────────────────────────────
+    function initStars() {
+      stars = [];
+      for (let i = 0; i < 80; i++) {
+        stars.push({ x: Math.random()*W, y: Math.random()*H, r: Math.random()*1.5+0.5, speed: Math.random()*0.5+0.2 });
+      }
+    }
+
+    function drawStars() {
+      ctx.fillStyle = "#fff";
+      stars.forEach(s => {
+        ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill();
+        s.y += s.speed;
+        if (s.y > H) { s.y = 0; s.x = Math.random()*W; }
+      });
+    }
+
+
+    // ──────────────────────────────────────────
+    // VAISSEAU JOUEUR
+    // style pixel art inspire Space Invaders
+    // ──────────────────────────────────────────
+    function drawPlayer() {
+      if (player.invincible > 0 && Math.floor(player.invincible/4) % 2 === 0) return;
+      ctx.fillStyle = "#0ff";
+      ctx.fillRect(player.x,        player.y+10, 30, 10); // corps
+      ctx.fillRect(player.x-5,      player.y+14,  8,  6); // aile gauche
+      ctx.fillRect(player.x+27,     player.y+14,  8,  6); // aile droite
+      ctx.fillRect(player.x+12,     player.y,     6, 12); // canon
+      ctx.fillStyle = "#08f";
+      ctx.fillRect(player.x+9,      player.y+11, 12,  5); // cockpit
+    }
+
+
+    // ──────────────────────────────────────────
+    // COEURS MINECRAFT - points de vie
+    // inspire de Mojang Studios
+    // ──────────────────────────────────────────
+    function drawHearts() {
+      ctx.fillStyle = "#f00";
+      ctx.font = "12px Courier New";
+      ctx.fillText("VIE:", 5, H-5);
+      for (let i = 0; i < 3; i++) {
+        let px = 40 + i*22, py = H-18;
+        ctx.fillStyle = i < player.lives ? "#f00" : "#333";
+        ctx.fillRect(px,    py+2,  4, 3);
+        ctx.fillRect(px+4,  py+2,  4, 3);
+        ctx.fillRect(px-1,  py+4, 10, 4);
+        ctx.fillRect(px+1,  py+8,  6, 2);
+        ctx.fillRect(px+3,  py+10, 2, 2);
+        if (i < player.lives) { ctx.fillStyle = "#f88"; ctx.fillRect(px+1, py+2, 2, 2); }
+      }
+    }
+
+
+    // ──────────────────────────────────────────
+    // SPRITES ENNEMIS
+    // style pixel art Tomohiro Nishikado 1978
+    // 3 types differents selon la rangee
+    // ──────────────────────────────────────────
+    function drawEnemy(x, y, type, frame) {
+      ctx.fillStyle = type===0 ? "#f0f" : type===1 ? "#0f0" : "#ff0";
+      if (type === 0) {
+        // type A - crabe
+        ctx.fillRect(x+6,y+2,12,8); ctx.fillRect(x+4,y,4,3); ctx.fillRect(x+16,y,4,3);
+        ctx.fillStyle="#000"; ctx.fillRect(x+8,y+4,3,3); ctx.fillRect(x+13,y+4,3,3);
+        ctx.fillStyle="#f0f";
+        if (frame===0) { ctx.fillRect(x+2,y+9,3,4); ctx.fillRect(x+8,y+10,3,3); ctx.fillRect(x+13,y+10,3,3); ctx.fillRect(x+19,y+9,3,4); }
+        else           { ctx.fillRect(x+1,y+10,3,5); ctx.fillRect(x+7,y+9,3,4); ctx.fillRect(x+14,y+9,3,4); ctx.fillRect(x+20,y+10,3,5); }
+      } else if (type === 1) {
+        // type B - champignon
+        ctx.fillRect(x+5,y+4,14,8); ctx.fillRect(x+3,y+1,18,5);
+        ctx.fillStyle="#000"; ctx.fillRect(x+7,y+5,3,3); ctx.fillRect(x+14,y+5,3,3);
+        ctx.fillStyle="#0f0";
+        if (frame===0) { ctx.fillRect(x+3,y+12,5,3); ctx.fillRect(x+16,y+12,5,3); }
+        else           { ctx.fillRect(x+5,y+11,5,4); ctx.fillRect(x+14,y+11,5,4); }
+      } else {
+        // type C - scarabee
+        ctx.fillRect(x+4,y+3,16,10); ctx.fillRect(x+1,y+1,5,5); ctx.fillRect(x+18,y+1,5,5);
+        ctx.fillStyle="#000"; ctx.fillRect(x+7,y+6,4,4); ctx.fillRect(x+13,y+6,4,4); ctx.fillRect(x+9,y+11,6,2);
+        ctx.fillStyle="#ff0";
+        if (frame===0) { ctx.fillRect(x,y+8,4,2); ctx.fillRect(x+20,y+8,4,2); ctx.fillRect(x+6,y+14,4,3); ctx.fillRect(x+14,y+14,4,3); }
+        else           { ctx.fillRect(x-1,y+7,5,2); ctx.fillRect(x+20,y+7,5,2); ctx.fillRect(x+5,y+13,4,4); ctx.fillRect(x+15,y+13,4,4); }
+      }
+    }
+
+
+    // ──────────────────────────────────────────
+    // GENERATION DES ENNEMIS
+    // ──────────────────────────────────────────
+    let animFrame = 0, animTimer = 0;
+    let enemyDir = 1, enemyShootTimer = 0;
+
+    function spawnEnemies() {
+      enemies = [];
+      const cfg = LEVELS[currentLevel-1];
+      if (cfg.boss || cfg.rows===0) return;
+      const spacingX=50, spacingY=45;
+      const startX = (W - cfg.cols*spacingX)/2 + 5;
+      const startY = 60;
+      for (let row=0; row<cfg.rows; row++) {
+        for (let col=0; col<cfg.cols; col++) {
+          let type = row===0 ? 0 : row < cfg.rows-1 ? 1 : 2;
+          let ex = startX + col*spacingX;
+          let ey = startY + row*spacingY;
+          if (cfg.pattern==="zigzag" && col%2===1) ey += 20;
+          if (cfg.pattern==="diamond") ey += Math.abs(col - Math.floor(cfg.cols/2)) * 15;
+          enemies.push({ x:ex, y:ey, w:24, h:16, type, alive:true, speed:cfg.speed });
+        }
+      }
+      enemyDir = 1; enemyShootTimer = 0; animTimer = 0;
+    }
+
+
+    // ──────────────────────────────────────────
+    // MOUVEMENT DES ENNEMIS
+    // copie du comportement Space Invaders original
+    // ──────────────────────────────────────────
+    function moveEnemies() {
+      let cfg = LEVELS[currentLevel-1];
+      let alive = enemies.filter(e=>e.alive);
+      if (!alive.length) return;
+      let minX = Math.min(...alive.map(e=>e.x));
+      let maxX = Math.max(...alive.map(e=>e.x+e.w));
+      if ((enemyDir===1 && maxX>=W-10)||(enemyDir===-1 && minX<=10)) {
+        enemyDir *= -1;
+        alive.forEach(e=>e.y+=15);
+      }
+      alive.forEach(e=>e.x+=enemyDir*cfg.speed);
+      animTimer++;
+      if (animTimer>=30) { animFrame = animFrame===0?1:0; animTimer=0; }
+    }
+
+
+    // ──────────────────────────────────────────
+    // TIRS DES ENNEMIS
+    // ──────────────────────────────────────────
+    function enemyShoot() {
+      let cfg = LEVELS[currentLevel-1];
+      let alive = enemies.filter(e=>e.alive);
+      if (!alive.length) return;
+      enemyShootTimer++;
+      if (enemyShootTimer>=cfg.shootRate) {
+        enemyShootTimer=0;
+        let shooter = alive[Math.floor(Math.random()*alive.length)];
+        eBullets.push({ x:shooter.x+shooter.w/2-2, y:shooter.y+shooter.h, w:4, h:10, speed:cfg.bulletSpeed });
+      }
+    }
+
+
+    // ──────────────────────────────────────────
+    // TIR AUTOMATIQUE DU JOUEUR
+    // tire tout seul sans appui de touche
+    // ──────────────────────────────────────────
+    function playerShoot() {
+      if (player.cooldown > 0) { player.cooldown--; return; }
+      bullets.push({ x:player.x+12, y:player.y, w:4, h:14, speed:8 });
+      player.cooldown = 18; // cadence reduite
+    }
+
+
+    // ──────────────────────────────────────────
+    // BOSS UNDERTALE
+    // niveau 5 : Toriel / niveau 10 : Sans
+    // inspire de Toby Fox Undertale 2015
+    // boss invincibles - survie 60 secondes
+    // ──────────────────────────────────────────
+    const BOSS_SURVIVE_TIME = 60*60;
+
+    function initBoss() {
+      boss.active=true; boss.x=W/2; boss.y=120; boss.phase=0; boss.timer=0;
+      boss.surviveTimer=0; boss.laserActive=false; boss.warning=false;
+      boss.warningTimer=0; boss.boneTimer=0; boss.bones=[]; boss.eyeFrame=0;
+      boss.introTimer=180; // intro 3 secondes
+      eBullets=[];
+    }
+
+    function updateBoss() {
+      if (!boss.active) return;
+      boss.timer++; boss.surviveTimer++;
+      boss.eyeFrame = Math.floor(boss.timer/20)%2;
+      let isL10 = (currentLevel===10);
+
+      // levitation
+      boss.y = 120 + Math.sin(boss.timer*0.03)*20;
+
+      if (boss.introTimer > 0) { boss.introTimer--; return; } // attendre la fin de lintro
+
+      // phase 0 - tirs en eventail
+      if (boss.phase===0) {
+        if (boss.timer%(isL10?30:50)===0) {
+          let count = isL10?7:4;
+          // tirs plus lents pour laisser le temps desviter
+          let speed = isL10?2.5:1.8;
+          for (let i=0;i<count;i++) {
+            let angle = (Math.PI/(count-1))*i;
+            eBullets.push({ x:boss.x, y:boss.y+60, vx:Math.cos(angle)*speed, vy:Math.sin(angle)*speed, w:8, h:8, isBoss:true, color:isL10?"#88f":"#f80" });
+          }
+        }
+        if (boss.timer>=(isL10?280:350)) { boss.phase=1; boss.timer=0; }
+      }
+      // phase 1 - laser VERTICAL qui descend lentement depuis le haut
+      // X fixe au moment du declenchement - le joueur voit la colonne visee
+      // et a le temps de bouger a gauche ou droite avec la souris avant que ca descende
+      else if (boss.phase===1) {
+        if (boss.timer===1) {
+          boss.warning      = true;
+          boss.warningTimer = isL10?70:90;
+          boss.laserActive  = false;
+          boss.laserX       = player.x + player.w/2 - 7; // vise le centre du joueur
+          boss.laserW       = 14;
+          boss.laserY       = boss.y + 90; // part du bas du boss
+          boss.laserH       = 0;           // grandit vers le bas
+          boss.laserTimer   = 0;
+        }
+        if (boss.warning) {
+          boss.warningTimer--;
+          if (boss.warningTimer<=0) { boss.warning=false; boss.laserActive=true; }
+        }
+        if (boss.laserActive) {
+          let maxH = H - boss.laserY;
+          if (boss.laserH < maxH) {
+            boss.laserH += isL10?7:5; // descend lentement
+            if (boss.laserH > maxH) boss.laserH = maxH;
+          } else {
+            // a touche le bas - reste 30 frames
+            boss.laserTimer++;
+            if (boss.laserTimer>30) { boss.laserActive=false; boss.laserH=0; boss.laserTimer=0; }
+          }
+        }
+        if (boss.timer>=(isL10?220:200)) { boss.phase=2; boss.timer=0; boss.laserActive=false; boss.warning=false; boss.laserH=0; }
+      }
+      // phase 2 - os traversants
+      else if (boss.phase===2) {
+        boss.boneTimer++;
+        if (boss.boneTimer>=(isL10?20:32)) {
+          boss.boneTimer=0;
+          let speed = isL10?4:2.5; // os plus lents
+          if (Math.random()<0.5) boss.bones.push({ x:-30, y:100+Math.random()*(H-200), w:30, h:10, vx:speed, vy:0 });
+          else                   boss.bones.push({ x:50+Math.random()*(W-100), y:-30, w:10, h:30, vx:0, vy:speed });
+        }
+        if (boss.timer>=(isL10?280:240)) { boss.phase=0; boss.timer=0; boss.laserActive=false; }
+      }
+
+      boss.bones.forEach(b=>{b.x+=b.vx;b.y+=b.vy;});
+      boss.bones=boss.bones.filter(b=>b.x<W+60&&b.y<H+60&&b.x>-70&&b.y>-70);
+
+      // collisions laser HORIZONTAL - tete du faisceau qui traverse
+      if (boss.laserActive && player.invincible<=0) {
+        let headX = boss.laserX, headW = 28;
+        let inY = player.y < boss.laserY+boss.laserH+4 && player.y+player.h > boss.laserY-4;
+        let inX = player.x+player.w > headX-headW && player.x < headX+headW;
+        if (inY && inX) hitPlayer();
+      }
+      // collisions os joueur
+      boss.bones.forEach(b=>{ if (player.invincible<=0 && rectOverlap(player,b)) hitPlayer(); });
+
+      // victoire boss
+      if (boss.surviveTimer>=BOSS_SURVIVE_TIME) {
+        boss.active=false; boss.laserActive=false; eBullets=[]; boss.bones=[];
+        levelComplete();
+      }
+    }
+
+    function drawBoss() {
+      if (!boss.active) return;
+      let isL10=(currentLevel===10);
+      let bx=boss.x-40, by=boss.y;
+
+      if (!isL10) {
+        // TORIEL - chevre blanche
+        ctx.fillStyle="#fff";
+        ctx.fillRect(bx+10,by+30,60,50); ctx.fillRect(bx+25,by+10,30,28);
+        ctx.fillStyle="#ddd"; ctx.fillRect(bx+20,by,8,18); ctx.fillRect(bx+52,by,8,18);
+        ctx.fillStyle=boss.eyeFrame===0?"#f00":"#800";
+        ctx.fillRect(bx+30,by+20,6,7); ctx.fillRect(bx+44,by+20,6,7);
+        ctx.fillStyle="#fff"; ctx.fillRect(bx+31,by+21,2,2); ctx.fillRect(bx+45,by+21,2,2);
+        ctx.fillStyle="#808"; ctx.fillRect(bx+8,by+55,64,35); ctx.fillRect(bx+4,by+68,12,22); ctx.fillRect(bx+64,by+68,12,22);
+        ctx.fillStyle="#f80"; ctx.fillRect(bx+34,by+40,12,10); ctx.fillRect(bx+30,by+43,20,6); ctx.fillRect(bx+32,by+49,16,4); ctx.fillRect(bx+35,by+53,10,3); ctx.fillRect(bx+37,by+56,6,2);
+      } else {
+        // SANS - squelette bleu
+        ctx.fillStyle="#fff";
+        ctx.fillRect(bx+15,by+25,50,45); ctx.fillRect(bx+10,by+5,60,28);
+        ctx.fillStyle="#000"; ctx.fillRect(bx+18,by+10,16,16); ctx.fillRect(bx+46,by+10,16,16);
+        ctx.fillStyle=boss.eyeFrame===0?"#88f":"#00f";
+        ctx.fillRect(bx+22,by+14,8,8); ctx.fillRect(bx+50,by+14,8,8);
+        ctx.fillStyle="#000"; ctx.fillRect(bx+20,by+26,40,5);
+        ctx.fillStyle="#fff"; for(let i=0;i<5;i++) ctx.fillRect(bx+22+i*7,by+27,5,3);
+        ctx.fillStyle="#48f"; ctx.fillRect(bx+12,by+42,16,35); ctx.fillRect(bx+52,by+42,16,35); ctx.fillRect(bx+18,by+52,44,28);
+        ctx.fillStyle="#fff"; ctx.fillRect(bx+8,by+74,14,10); ctx.fillRect(bx+58,by+74,14,10);
+        ctx.fillStyle="#333"; ctx.fillRect(bx+22,by+78,16,20); ctx.fillRect(bx+42,by+78,16,20);
+      }
+
+      // avertissement laser - ligne rouge horizontale qui montre la zone dangereuse
+      if (boss.warning) {
+        ctx.fillStyle=`rgba(255,0,0,${0.25+Math.sin(boss.timer*0.3)*0.2})`;
+        ctx.fillRect(0, boss.laserY-2, W, boss.laserH+4);
+        ctx.fillStyle="#f00"; ctx.font="bold 16px Courier New";
+        ctx.fillText("⚠ ECARTE-TOI DE LA LIGNE !", W/2-110, boss.laserY-8);
+      }
+
+      // laser HORIZONTAL - barre lumineuse qui traverse lecran
+      if (boss.laserActive) {
+        let alpha=0.7+Math.sin(boss.timer*0.5)*0.3;
+        // tracer sur toute la longueur deja parcourue
+        let x1 = boss.laserDir===1 ? 0 : boss.laserX;
+        let x2 = boss.laserDir===1 ? boss.laserX : W;
+        let trailW = Math.abs(x2-x1);
+        ctx.fillStyle=isL10?`rgba(80,80,255,0.35)`:`rgba(255,100,0,0.35)`;
+        ctx.fillRect(x1, boss.laserY, trailW, boss.laserH);
+        // tete du laser (partie brillante)
+        ctx.fillStyle=isL10?`rgba(150,150,255,${alpha})`:`rgba(255,160,0,${alpha})`;
+        let headX = boss.laserX - (boss.laserDir===1 ? 28 : -28);
+        ctx.fillRect(headX, boss.laserY-2, 30, boss.laserH+4);
+        ctx.fillStyle="#fff"; ctx.fillRect(headX+10, boss.laserY, 10, boss.laserH);
+      }
+
+      // os
+      ctx.fillStyle="#aaf";
+      boss.bones.forEach(b=>{ ctx.fillRect(b.x,b.y,b.w,b.h); ctx.fillRect(b.x-3,b.y-2,6,b.h+4); ctx.fillRect(b.x+b.w-3,b.y-2,6,b.h+4); });
+
+      // timer de survie
+      let secsLeft=Math.ceil((BOSS_SURVIVE_TIME-boss.surviveTimer)/60);
+      ctx.fillStyle="#ff0"; ctx.font="bold 16px Courier New";
+      ctx.fillText(`SURVIVRE : ${secsLeft}s`, W/2-65, H-35);
+
+      // intro
+      if (boss.introTimer>0) {
+        ctx.fillStyle=`rgba(0,0,0,${boss.introTimer/180*0.85})`;
+        ctx.fillRect(0,0,W,H);
+        ctx.fillStyle="#fff"; ctx.font="bold 22px Courier New";
+        ctx.fillText((isL10?"S A N S":"T O R I E L")+" apparaît !", W/2-115, H/2-20);
+        ctx.fillStyle="#aaa"; ctx.font="14px Courier New";
+        ctx.fillText(isL10?'"tu penses vraiment pouvoir passer ?"':'"Je te protégerai ici..."', W/2-140, H/2+15);
+        ctx.fillStyle="#ff0";
+        ctx.fillText("→ SURVIVE 60 SECONDES !", W/2-100, H/2+50);
+      }
+    }
+
+
+    // ──────────────────────────────────────────
+    // COLLISION RECTANGULAIRE AABB
+    // source : MDN 2D collision detection
+    // ──────────────────────────────────────────
+    function rectOverlap(a,b) {
+      return a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y;
+    }
+
+
+    // ──────────────────────────────────────────
+    // COLLISIONS TIRS vs ENNEMIS / ENNEMIS vs JOUEUR
+    // ──────────────────────────────────────────
+    function checkCollisions() {
+      bullets.forEach((b,bi)=>{
+        enemies.forEach((e,ei)=>{
+          if (!e.alive) return;
+          if (rectOverlap(b,e)) {
+            e.alive=false; bullets.splice(bi,1); score+=10;
+            addParticle(e.x+12,e.y+8, e.type===0?"#f0f":e.type===1?"#0f0":"#ff0");
+          }
+        });
+      });
+      if (player.invincible<=0) {
+        eBullets.forEach((b,bi)=>{
+          if (rectOverlap(player,b)) { hitPlayer(); eBullets.splice(bi,1); }
+        });
+      }
+      enemies.forEach(e=>{ if(e.alive&&e.y+e.h>=H-40) { player.lives=0; gameState="dead"; } });
+    }
+
+    function hitPlayer() {
+      if (player.invincible>0) return;
+      player.lives--;
+      player.invincible=90;
+      if (player.lives<=0) { gameState="dead"; addParticle(player.x+15,player.y+10,"#0ff"); }
+    }
+
+
+    // ──────────────────────────────────────────
+    // PARTICULES D EXPLOSION
+    // ──────────────────────────────────────────
+    function addParticle(x,y,color) {
+      for (let i=0;i<8;i++) {
+        let angle=(Math.PI*2/8)*i;
+        particles.push({x,y,vx:Math.cos(angle)*3,vy:Math.sin(angle)*3,life:25,color});
+      }
+    }
+    function updateParticles() {
+      particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.life--;p.vx*=0.9;p.vy*=0.9;});
+      particles=particles.filter(p=>p.life>0);
+    }
+    function drawParticles() {
+      particles.forEach(p=>{ ctx.globalAlpha=p.life/25; ctx.fillStyle=p.color; ctx.fillRect(p.x-2,p.y-2,5,5); });
+      ctx.globalAlpha=1;
+    }
+
+
+    // ──────────────────────────────────────────
+    // DEPLACEMENT JOUEUR A LA SOURIS
+    // source mousemove : developer.mozilla.org
+    // ──────────────────────────────────────────
+    canvas.addEventListener("mousemove", e=>{
+      const rect = canvas.getBoundingClientRect();
+      mouseX = e.clientX - rect.left;
+    });
+
+    function movePlayer() {
+      // centrer le vaisseau sur la souris
+      let targetX = mouseX - player.w/2;
+      // garder dans les limites
+      targetX = Math.max(0, Math.min(W - player.w, targetX));
+      // mouvement fluide (suivi immediat)
+      player.x = targetX;
+      if (player.invincible>0) player.invincible--;
+    }
+
+
+    // ──────────────────────────────────────────
+    // HUD - score niveau vie
+    // ──────────────────────────────────────────
+    function drawHUD() {
+      ctx.fillStyle="#0f0"; ctx.font="14px Courier New";
+      ctx.fillText("SCORE: "+score, 5, 20);
+      ctx.fillText("NVX: "+currentLevel, W/2-30, 20);
+      let total=enemies.length, alive=enemies.filter(e=>e.alive).length;
+      if (total>0) {
+        ctx.fillStyle="#333"; ctx.fillRect(W-105,8,100,10);
+        ctx.fillStyle="#0f0"; ctx.fillRect(W-105,8,((total-alive)/total)*100,10);
+        ctx.fillStyle="#0f0"; ctx.font="10px Courier New";
+        ctx.fillText(alive+" restants",W-105,30);
+      }
+    }
+
+
+    // ──────────────────────────────────────────
+    // ECRANS VICTOIRE / GAME OVER
+    // ──────────────────────────────────────────
+    function levelComplete() { gameState="win"; if (currentLevel<10) unlockedLevel=Math.max(unlockedLevel,currentLevel+1); }
+
+    function drawWinScreen() {
+      ctx.fillStyle="rgba(0,0,0,0.7)"; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle="#ff0"; ctx.font="bold 28px Courier New";
+      ctx.fillText("NIVEAU "+currentLevel+" TERMINÉ !", W/2-140, H/2-40);
+      ctx.fillStyle="#0f0"; ctx.font="16px Courier New";
+      ctx.fillText("SCORE: "+score, W/2-45, H/2);
+      if (currentLevel<10) {
+        ctx.fillStyle="#0ff";
+        ctx.fillText("→ Retour à la carte (M)", W/2-95, H/2+40);
+        ctx.fillText("→ Niveau suivant   (N)", W/2-95, H/2+65);
+      } else {
+        ctx.fillStyle="#ff0"; ctx.font="bold 20px Courier New";
+        ctx.fillText("★ FÉLICITATIONS ! ★", W/2-100, H/2+40);
+      }
+    }
+
+    function drawGameOver() {
+      ctx.fillStyle="rgba(0,0,0,0.8)"; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle="#f00"; ctx.font="bold 36px Courier New";
+      ctx.fillText("GAME OVER", W/2-100, H/2-30);
+      ctx.fillStyle="#fff"; ctx.font="16px Courier New";
+      ctx.fillText("SCORE FINAL: "+score, W/2-70, H/2+10);
+      ctx.fillStyle="#0f0";
+      ctx.fillText("→ Retour à la carte (M)", W/2-95, H/2+50);
+      ctx.fillText("→ Recommencer       (R)", W/2-95, H/2+75);
+    }
+
+
+    // ──────────────────────────────────────────
+    // BOUCLE DE JEU PRINCIPALE
+    // source requestAnimationFrame : developer.mozilla.org
+    // appelle par le navigateur environ 60 fois par seconde
+    // ──────────────────────────────────────────
+    function gameLoop() {
+      ctx.fillStyle="#000"; ctx.fillRect(0,0,W,H);
+      drawStars();
+
+      if (gameState==="playing"||gameState==="boss") {
+        movePlayer();
+        playerShoot();
+
+        if (gameState==="playing") {
+          moveEnemies(); enemyShoot(); checkCollisions();
+          bullets.forEach(b=>b.y-=b.speed);
+          bullets=bullets.filter(b=>b.y>-20);
+          eBullets.forEach(b=>{ if(b.vx!==undefined){b.x+=b.vx;b.y+=b.vy;}else{b.y+=b.speed;} });
+          eBullets=eBullets.filter(b=>b.y<H+20&&b.x>-50&&b.x<W+50);
+          if (enemies.length>0&&enemies.every(e=>!e.alive)) levelComplete();
+        }
+
+        if (gameState==="boss") {
+          updateBoss();
+          eBullets.forEach(b=>{ if(b.vx!==undefined){b.x+=b.vx;b.y+=b.vy;}else b.y+=b.speed; });
+          eBullets=eBullets.filter(b=>b.y<H+20&&b.x>-100&&b.x<W+100&&b.y>-50);
+          if (player.invincible<=0) {
+            eBullets.forEach((b,bi)=>{
+              if (rectOverlap(player,{x:b.x-4,y:b.y-4,w:b.w+8,h:b.h+8})) { hitPlayer(); eBullets.splice(bi,1); }
+            });
+          }
+        }
+
+        updateParticles();
+
+        // dessin tirs joueur
+        ctx.fillStyle="#ff0";
+        bullets.forEach(b=>ctx.fillRect(b.x,b.y,b.w,b.h));
+
+        // dessin tirs ennemis
+        eBullets.forEach(b=>{
+          ctx.fillStyle=b.color||"#f00";
+          if(b.isBoss){ctx.beginPath();ctx.arc(b.x,b.y,5,0,Math.PI*2);ctx.fill();}
+          else ctx.fillRect(b.x,b.y,b.w,b.h);
+        });
+
+        enemies.forEach(e=>{ if(e.alive) drawEnemy(e.x,e.y,e.type,animFrame); });
+        if (gameState==="boss") drawBoss();
+        drawPlayer();
+        drawHearts();
+        drawParticles();
+        drawHUD();
+      }
+      else if (gameState==="win")  drawWinScreen();
+      else if (gameState==="dead") drawGameOver();
+
+      requestAnimationFrame(gameLoop);
+    }
+
+
+    // ──────────────────────────────────────────
+    // CLAVIER - navigation dans les menus
+    // ──────────────────────────────────────────
+    document.addEventListener("keydown",e=>{
+      keys[e.key]=true;
+      if (gameState==="win"||gameState==="dead") {
+        if (e.key==="m"||e.key==="M") showWorldMap();
+        if (gameState==="win"&&(e.key==="n"||e.key==="N")&&currentLevel<10) { currentLevel++; startLevel(currentLevel); }
+        if (gameState==="dead"&&(e.key==="r"||e.key==="R")) startLevel(currentLevel);
+      }
+    });
+    document.addEventListener("keyup",e=>{ keys[e.key]=false; });
+
+
+    // ──────────────────────────────────────────
+    // DEMARRAGE D UN NIVEAU
+    // ──────────────────────────────────────────
+    function startLevel(lvl) {
+      currentLevel=lvl;
+      let cfg=LEVELS[lvl-1];
+      player.x=W/2-15; player.y=H-80; player.invincible=0; player.cooldown=0;
+      // regeneration complete des vies a chaque niveau
+      player.lives=3;
+      bullets=[]; eBullets=[]; particles=[]; boss.active=false; boss.bones=[];
+      enemyShootTimer=0; animTimer=0;
+      if (cfg.boss) { gameState="boss"; initBoss(); }
+      else          { gameState="playing"; spawnEnemies(); }
+      document.getElementById("worldMap").style.display="none";
+    }
+
+
+    // ──────────────────────────────────────────
+    // CARTE DE SELECTION DES NIVEAUX
+    // ──────────────────────────────────────────
+    function showWorldMap() {
+      gameState="map"; boss.active=false; boss.laserActive=false;
+      eBullets=[]; enemies=[]; bullets=[]; boss.bones=[];
+      player.lives=3;
+      const grid=document.getElementById("lvlGrid");
+      grid.innerHTML="";
+      const labels=["","Très simple","Très simple","Très simple","Simple","BOSS","Normal","Normal","Difficile","Difficile","BOSS"];
+      for (let i=1;i<=10;i++) {
+        let btn=document.createElement("div");
+        btn.className="lvl-btn";
+        let isBoss=(i===5||i===10), locked=(i>unlockedLevel);
+        if (locked)       btn.className+=" locked";
+        else if (isBoss)  btn.className+=" boss";
+        if (i===currentLevel) btn.className+=" current";
+        btn.innerHTML=`<span>${locked?"🔒":isBoss?"💀":"⭐"}</span>Nvx ${i}`;
+        let sub=document.createElement("small");
+        sub.style.cssText="font-size:0.65em;color:"+(isBoss?"#f0f":locked?"#333":"#888");
+        sub.textContent=labels[i]; btn.appendChild(sub);
+        if (!locked) btn.onclick=()=>{ player.lives=3; startLevel(i); };
+        grid.appendChild(btn);
+      }
+      document.getElementById("worldMap").style.display="flex";
+    }
+
+
+    // ──────────────────────────────────────────
+    // BOUTONS INTERFACE
+    // ──────────────────────────────────────────
+    function resetGame() {
+      unlockedLevel=1; currentLevel=1; score=0; player.lives=3; showWorldMap();
+    }
+    function toggleCheat() {
+      let z=document.getElementById("cheatZone");
+      z.style.display=z.style.display==="none"?"block":"none";
+    }
+    function cheatNextLevel() {
+      if (currentLevel<10) { unlockedLevel=Math.max(unlockedLevel,currentLevel+1); currentLevel++; startLevel(currentLevel); }
+      else alert("Tu es déjà au niveau 10 !");
+    }
+
+
+    // ──────────────────────────────────────────
+    // INIT
+    // ──────────────────────────────────────────
+    initStars();
+    showWorldMap();
+    gameLoop();
+
+  </script>
+</body>
+</html>
